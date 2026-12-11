@@ -1,0 +1,123 @@
+/* ====== Warna (ubah di sini kalau mau ganti tema) ====== */
+:root {
+  --kertas: #e9efe9;
+  --tinta: #14213d;
+  --abu: #5b6577;
+  --garis: #c5d0c6;
+  --usd: #1d4f91;   /* biru  : seperti uang Rp50.000 */
+  --eur: #2e7d4f;   /* hijau : seperti uang Rp20.000 */
+  --sgd: #6b3fa0;   /* ungu  : seperti uang Rp10.000 */
+  --jpy: #b3342b;
+  --krw: #8a5a2b;
+  --kwd: #4f5d6e;
+  --cny: #c26a12;
+}
+
+* { box-sizing: border-box; }
+
+body {
+  margin: 0;
+  padding: 24px 16px 48px;
+  background:
+    repeating-radial-gradient(circle at 20% 0%, transparent 0 14px, rgba(20,33,61,.035) 14px 15px),
+    var(--kertas);
+  color: var(--tinta);
+  font-family: "Segoe UI", Roboto, Helvetica, Arial, sans-serif;
+  line-height: 1.5;
+}
+
+.wadah { max-width: 880px; margin: 0 auto; }
+
+/* ====== Judul ====== */
+header { margin-bottom: 22px; }
+header h1 {
+  font-family: Georgia, "Times New Roman", serif;
+  font-size: clamp(1.8rem, 5vw, 2.6rem);
+  margin: 0 0 4px;
+  letter-spacing: -0.5px;
+}
+header p { margin: 0; color: var(--abu); }
+
+/* ====== Kartu kurs gaya uang kertas ====== */
+.kurs { display: grid; gap: 14px; grid-template-columns: repeat(3, 1fr); margin-bottom: 22px; }
+
+.uang {
+  position: relative;
+  padding: 18px 20px;
+  border-radius: 6px;
+  color: #fff;
+  background:
+    repeating-radial-gradient(circle at 100% 100%, rgba(255,255,255,.10) 0 6px, transparent 6px 12px),
+    var(--warna);
+  outline: 2px solid rgba(255,255,255,.55);
+  outline-offset: -8px;           /* garis dalam seperti bingkai uang */
+  box-shadow: 0 6px 18px rgba(20,33,61,.25);
+}
+.uang.usd { --warna: var(--usd); grid-column: 1 / -1; padding: 28px 26px; }
+.uang.eur { --warna: var(--eur); }
+.uang.sgd { --warna: var(--sgd); }
+.uang.jpy { --warna: var(--jpy); }
+.uang.krw { --warna: var(--krw); }
+.uang.kwd { --warna: var(--kwd); }
+.uang.cny { --warna: var(--cny); }
+
+.uang .kode { font-weight: 700; font-size: .95rem; opacity: .9; }
+.uang .nama { font-size: .85rem; opacity: .8; }
+.uang .angka {
+  font-family: Georgia, "Times New Roman", serif;
+  font-size: 1.6rem;
+  font-weight: 700;
+  margin-top: 8px;
+}
+.uang.usd .angka { font-size: clamp(2.6rem, 9vw, 4.2rem); }
+.uang .selisih { font-size: .9rem; margin-top: 4px; opacity: .95; }
+
+/* ====== Statistik ====== */
+h2 { font-family: Georgia, serif; font-size: 1.3rem; margin: 28px 0 10px; }
+
+.statistik { display: grid; gap: 12px; grid-template-columns: repeat(4, 1fr); }
+.statistik div {
+  background: #fff;
+  border: 1px solid var(--garis);
+  border-top: 4px solid var(--usd);
+  border-radius: 4px;
+  padding: 12px;
+}
+.statistik small { display: block; color: var(--abu); }
+.statistik b { font-family: Georgia, serif; font-size: 1.15rem; }
+
+/* ====== Grafik batang (pakai CSS saja) ====== */
+.grafik {
+  display: flex;
+  align-items: flex-end;
+  gap: 6px;
+  height: 160px;
+  padding: 14px 14px 0;
+  background: #fff;
+  border: 1px solid var(--garis);
+  border-radius: 4px;
+}
+.batang {
+  flex: 1;
+  background: var(--usd);
+  border-radius: 3px 3px 0 0;
+  min-width: 8px;
+}
+.batang:last-child { background: #c0392b; }   /* data terbaru = merah */
+.catatan { font-size: .85rem; color: var(--abu); margin: 6px 2px 0; }
+
+/* ====== Tabel ====== */
+.tabel { overflow-x: auto; }
+table { width: 100%; min-width: 620px; border-collapse: collapse; background: #fff; border: 1px solid var(--garis); }
+th { background: var(--tinta); color: #fff; padding: 10px; text-align: right; font-weight: 600; }
+td { padding: 9px 10px; text-align: right; border-top: 1px solid var(--garis); font-variant-numeric: tabular-nums; }
+th:first-child, td:first-child, th:nth-child(2), td:nth-child(2) { text-align: left; }
+tr:nth-child(even) td { background: #f5f8f5; }
+
+footer { margin-top: 30px; color: var(--abu); font-size: .85rem; }
+
+/* ====== HP / layar kecil ====== */
+@media (max-width: 640px) {
+  .kurs { grid-template-columns: 1fr 1fr; }
+  .statistik { grid-template-columns: 1fr 1fr; }
+}
