@@ -9,8 +9,8 @@ cat data/*/kurs.csv 2>/dev/null | grep -v tanggal | sort > data/semua.csv
 #    Hanya baris yang punya 9 kolom, maksimal 90 hari terakhir
 awk -F, -v waktu="$(date '+%d-%m-%Y %H:%M:%S')" '
 NF==9 {
-  if (!(1inharian))urut[++n]=1     # catat tanggal baru
-  harian[1]=0                         # baris terakhir menimpa yang lama
+  if (!($1 in harian)) urut[++n]=$1
+  harian[$1]=$0
 }
 END {
   printf "{\"diperbarui\":\"%s\",\"data\":[\n", waktu
