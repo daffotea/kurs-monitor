@@ -3,114 +3,229 @@ cd "$HOME/kurs-simple" || exit 1
 WEB=${WEB:-/var/www/html}      # folder tujuan Apache
 
 # 1. Gabungkan semua CSV harian jadi satu (tanpa baris header)
-cat data/*/kurs.csv | grep -v tanggal | sort > data/semua.csv
+cat data/*/kurs.csv 2>/dev/null | grep -v tanggal | sort > data/semua.csv
 
-# 2. Statistik kurs USD (kolom ke-3)
-cut -d, -f3 data/semua.csv | sort -n > /tmp/usd.txt
-MIN=$(head -1 /tmp/usd.txt)
-MAX=$(tail -1 /tmp/usd.txt)
-RATA=$(awk '{s+=$1} END{printf "%.2f", s/NR}' /tmp/usd.txt)
-JUMLAH=$(wc -l < /tmp/usd.txt)
+# 2. Ubah CSV menjadi data.json (1 baris per hari = nilai TERAKHIR hari itu)
+#    Hanya baris yang punya 9 kolom, maksimal 90 hari terakhir
+awk -F, -v waktu="$(date '+%d-%m-%Y %H:%M:%S')" '
+NF==9 {
+  if (!(1inharian))urut[++n]=1     # catat tanggal baru
+  harian[1]=0                         # baris terakhir menimpa yang lama
+}
+END {
+  printf "{\"diperbarui\":\"%s\",\"data\":[\n", waktu
+  mulai = (n>90) ? n-89 : 1
+  for (i=mulai; i<=n; i++) {
+    split(harian[urut[i]], f, ",")
+    s = "[\"" f[1] "\",\"" f[2] "\""
+    for (j=3; j<=9; j++) s = s "," ((f[j] ~ /^[0-9.]+$/) ? f[j] : "null")
+    printf "%s%s]\n", (i>mulai ? "," : ""), s
+  }
+  printf "]}\n"
+}' data/semua.csv > $WEB/data.json.tmp && mv $WEB/data.json.tmp $WEB/data.json
 
-# 3. Data terbaru (baris terakhir) dan data sebelumnya
-TERAKHIR=$(tail -1 data/semua.csv)
-USD=$(echo "$TERAKHIR" | cut -d, -f3)
-EUR=$(echo "$TERAKHIR" | cut -d, -f4)
-SGD=$(echo "$TERAKHIR" | cut -d, -f5)
-JPY=$(echo "$TERAKHIR" | cut -d, -f6)
-KRW=$(echo "$TERAKHIR" | cut -d, -f7)
-KWD=$(echo "$TERAKHIR" | cut -d, -f8)
-CNY=$(echo "$TERAKHIR" | cut -d, -f9)
-SEBELUM=$(tail -2 data/semua.csv | head -1 | cut -d, -f3)
+# 3. Salin file tampilan ke Apache
+cp web/index.html web/style.css $WEB/
 
-# Selisih USD dibanding data sebelumnya
-SELISIH=$(echo "$USD $SEBELUM" | awk '{d=$1-$2; if(d>0) printf "▲ naik Rp %.2f", d; else if(d<0) printf "▼ turun Rp %.2f", -d; else printf "● tidak berubah"}')
+# 4. Tulis app.js (kode JavaScript halaman) ke Apache
+#    Tanda 'JS' dikutip supaya Bash tidak mengubah tanda $ di dalamnya
+cat > $WEB/app.js <<'JS'
+// ===== Daftar mata uang (urutan sama dengan kolom CSV) =====
+var MATA_UANG = [
+  { kode: 'USD', nama: 'Dolar Amerika',   i: 2 },
+  { kode: 'EUR', nama: 'Euro',            i: 3 },
+  { kode: 'JPY', nama: 'Yen Jepang',      i: 5 },
+  { kode: 'SGD', nama: 'Dolar Singapura', i: 4 },
+  { kode: 'KRW', nama: 'Won Korea',       i: 6 },
+  { kode: 'KWD', nama: 'Dinar Kuwait',    i: 7 },
+  { kode: 'CNY', nama: 'Yuan China',      i: 8 }
+];
+var BULAN = ['Jan','Feb','Mar','Apr','Mei','Jun','Jul','Agu','Sep','Okt','Nov','Des'];
+var INTERVAL_MS = 10000;   // cek data baru tiap 10 detik
 
-# 4. Tabel: 10 data terakhir, yang terbaru di atas
-BARIS=$(tail -10 data/semua.csv | tac | awk -F, '{print "<tr><td>"$1"</td><td>"2"</td><td>"3"</td><td>"4"</td><td>"5"</td><td>"6"</td><td>"7"</td><td>"8"</td><td>"9"</td></tr>"}')
+var data = [], diperbarui = '', pilihan = 'USD', rentang = 0, terakhirCek = 0, berhasil = true;
 
-# 5. Grafik batang: 12 data USD terakhir, tinggi dihitung relatif
-BATANG=$(cut -d, -f3 data/semua.csv | tail -12 | awk '
-  {v[NR]=1;if(NR==1||1<mn)mn=1;if(1>mx)mx=$1}
-  END{for(i=1;i<=NR;i++){h=(mx>mn)?25+(v[i]-mn)/(mx-mn)*75:60;
-      printf "<div class=\"batang\" style=\"height:%d%%\" title=\"Rp %s\"></div>\n",h,v[i]}}')
+function $(s) { return document.querySelector(s); }
+function fmt(v) { return v.toLocaleString('id-ID', { minimumFractionDigits: 2, maximumFractionDigits: 2 }); }
+function rp(v) { return v == null ? '-' : 'Rp ' + fmt(v); }
+function tglPendek(t) { var p = t.split('-'); return parseInt(p[2], 10) + ' ' + BULAN[parseInt(p[1], 10) - 1]; }
+function cari(kode) { return MATA_UANG.filter(function (m) { return m.kode === kode; })[0]; }
 
-# 6. Tulis halaman web
-cat > $WEB/index.html <<HTML
-<!DOCTYPE html>
-<html lang="id">
-<head>
-  <meta charset="UTF-8">
-  <meta name="viewport" content="width=device-width, initial-scale=1">
-  <title>Monitor Kurs Rupiah</title>
-  <link rel="stylesheet" href="style.css">
-</head>
-<body>
-<div class="wadah">
+// Seri nilai satu mata uang: [{tgl, jam, v}]
+function seri(kode) {
+  var i = cari(kode).i;
+  return data.filter(function (r) { return r[i] != null; })
+             .map(function (r) { return { tgl: r[0], jam: r[1], v: r[i] }; });
+}
 
-  <header>
-    <h1>Monitor Kurs Rupiah</h1>
-    <p>Diperbarui otomatis: $(date '+%d-%m-%Y %H:%M')</p>
-  </header>
+// Perubahan terhadap hari sebelumnya
+function perubahan(kode) {
+  var s = seri(kode);
+  if (s.length < 2) return { arah: 0, pct: 0 };
+  var akhir = s[s.length - 1].v, sebelum = s[s.length - 2].v;
+  if (akhir === sebelum) return { arah: 0, pct: 0 };
+  return { arah: akhir > sebelum ? 1 : -1, pct: Math.abs((akhir - sebelum) / sebelum * 100) };
+}
+function deltaHtml(kode, kecil) {
+  var p = perubahan(kode);
+  var kls = p.arah > 0 ? 'naik' : p.arah < 0 ? 'turun' : 'datar';
+  var ikon = p.arah > 0 ? '▲' : p.arah < 0 ? '▼' : '●';
+  var teks = p.arah === 0 ? 'sama seperti kemarin' : 'dari hari sebelumnya';
+  return '<span class="' + kls + '">' + ikon + ' ' + fmt(p.pct) + '%</span>' + (kecil ? '' : '<small>' + teks + '</small>');
+}
 
-  <section class="kurs">
-    <div class="uang usd">
-      <div class="kode">USD</div><div class="nama">Dolar Amerika</div>
-      <div class="angka">Rp $USD</div>
-      <div class="selisih">$SELISIH</div>
-    </div>
-    <div class="uang eur">
-      <div class="kode">EUR</div><div class="nama">Euro</div>
-      <div class="angka">Rp $EUR</div>
-    </div>
-    <div class="uang sgd">
-      <div class="kode">SGD</div><div class="nama">Dolar Singapura</div>
-      <div class="angka">Rp $SGD</div>
-    </div>
-    <div class="uang jpy">
-      <div class="kode">JPY</div><div class="nama">Yen Jepang</div>
-      <div class="angka">Rp $JPY</div>
-    </div>
-    <div class="uang krw">
-      <div class="kode">KRW</div><div class="nama">Won Korea</div>
-      <div class="angka">Rp $KRW</div>
-    </div>
-    <div class="uang kwd">
-      <div class="kode">KWD</div><div class="nama">Dinar Kuwait</div>
-      <div class="angka">Rp $KWD</div>
-    </div>
-    <div class="uang cny">
-      <div class="kode">CNY</div><div class="nama">Yuan China</div>
-      <div class="angka">Rp $CNY</div>
-    </div>
-  </section>
+// ===== Bagian-bagian halaman =====
+function gambarKartu() {
+  var html = '';
+  ['USD', 'EUR', 'JPY', 'SGD'].forEach(function (k) {
+    var m = cari(k), s = seri(k), akhir = s.length ? s[s.length - 1].v : null;
+    html += '<div class="kartu' + (k === pilihan ? ' pilih' : '') + '" data-k="' + k + '">' +
+      '<div class="kartu-atas"><span>' + m.nama + '</span><span class="pill">' + k + ' / IDR</span></div>' +
+      '<div class="nilai">' + rp(akhir) + '</div><div class="delta">' + deltaHtml(k) + '</div></div>';
+  });
+  $('#kartu').innerHTML = html;
+}
 
-  <h2>Statistik USD ke Rupiah</h2>
-  <section class="statistik">
-    <div><small>Terendah</small><b>Rp $MIN</b></div>
-    <div><small>Tertinggi</small><b>Rp $MAX</b></div>
-    <div><small>Rata-rata</small><b>Rp $RATA</b></div>
-    <div><small>Jumlah data</small><b>$JUMLAH</b></div>
-  </section>
+function gambarPopuler() {
+  var html = '';
+  MATA_UANG.forEach(function (m) {
+    var s = seri(m.kode), akhir = s.length ? s[s.length - 1].v : null;
+    html += '<div class="baris' + (m.kode === pilihan ? ' pilih' : '') + '" data-k="' + m.kode + '">' +
+      '<div class="avatar">' + m.kode.slice(0, 2) + '</div>' +
+      '<div class="info"><b>' + m.kode + ' / IDR</b><small>' + m.nama + '</small></div>' +
+      '<div class="kanan"><b>' + rp(akhir) + '</b><small>' + deltaHtml(m.kode, true) + '</small></div></div>';
+  });
+  $('#populer').innerHTML = html;
+}
 
-  <h2>Tren USD</h2>
-  <div class="grafik">
-$BATANG
-  </div>
-  <p class="catatan">Batang merah = data terbaru. Arahkan kursor ke batang untuk melihat nilainya.</p>
+function gambarTabel() {
+  var html = '';
+  data.slice(-10).reverse().forEach(function (r) {
+    html += '<tr><td>' + r[0] + '</td><td>' + r[1] + '</td>';
+    for (var i = 2; i <= 8; i++) html += '<td>' + (r[i] == null ? '-' : fmt(r[i])) + '</td>';
+    html += '</tr>';
+  });
+  $('#tabel-body').innerHTML = html || '<tr><td colspan="9">Belum ada data</td></tr>';
+}
 
-  <h2>10 data terakhir (Rp per 1 unit)</h2>
-  <div class="tabel">
-    <table>
-      <tr><th>Tanggal</th><th>Jam</th><th>USD</th><th>EUR</th><th>SGD</th><th>JPY</th><th>KRW</th><th>KWD</th><th>CNY</th></tr>
-$BARIS
-    </table>
-  </div>
+function titikGrafik() {
+  var s = seri(pilihan);
+  return rentang > 0 ? s.slice(-rentang) : s;
+}
 
-  <footer>Mini Project Workshop Sistem Operasi dan Jaringan. Data: open.er-api.com</footer>
-</div>
-</body>
-</html>
-HTML
+function gambarGrafik() {
+  var wrap = $('#grafik-wrap'), s = titikGrafik();
+  var semua = seri(pilihan);
+  $('#nilai-besar').textContent = semua.length ? rp(semua[semua.length - 1].v) : '-';
+  $('#delta-besar').innerHTML = deltaHtml(pilihan, true);
 
-cp web/style.css $WEB/style.css
+  if (!s.length) {
+    wrap.innerHTML = '<div class="kosong">Belum ada data.<br>Jalankan ./scripts/kurs.sh lalu ./scripts/buat_web.sh</div>';
+    $('#stat').innerHTML = ''; return;
+  }
+
+  var W = wrap.clientWidth || 600, H = 300, L = 70, R = 16, T = 16, B = 34;
+  var nilai = s.map(function (p) { return p.v; });
+  var mn = Math.min.apply(null, nilai), mx = Math.max.apply(null, nilai);
+  var pad = (mx > mn) ? (mx - mn) * 0.12 : mx * 0.005;
+  var lo = mn - pad, hi = mx + pad;
+  function X(i) { return s.length > 1 ? L + i * (W - L - R) / (s.length - 1) : (L + W - R) / 2; }
+  function Y(v) { return T + (hi - v) / (hi - lo) * (H - T - B); }
+
+  var g = '<svg width="' + W + '" height="' + H + '"><defs><linearGradient id="isi" x1="0" y1="0" x2="0" y2="1">' +
+          '<stop offset="0" stop-color="#2f7de1" stop-opacity=".25"/><stop offset="1" stop-color="#2f7de1" stop-opacity="0"/></linearGradient></defs>';
+  for (var k = 0; k < 4; k++) {            // garis bantu + label sumbu Y
+    var v = hi - k * (hi - lo) / 3, y = Y(v);
+    g += '<line class="g-garis" x1="' + L + '" x2="' + (W - R) + '" y1="' + y + '" y2="' + y + '"/>' +
+         '<text class="g-label" x="' + (L - 8) + '" y="' + (y + 4) + '" text-anchor="end">' + v.toLocaleString('id-ID', { maximumFractionDigits: 0 }) + '</text>';
+  }
+  var pts = s.map(function (p, i) { return X(i).toFixed(1) + ',' + Y(p.v).toFixed(1); });
+  var lastX = X(s.length - 1), lastY = Y(s[s.length - 1].v);
+  if (s.length > 1) {
+    g += '<polygon fill="url(#isi)" points="' + X(0) + ',' + (H - B) + ' ' + pts.join(' ') + ' ' + lastX + ',' + (H - B) + '"/>' +
+         '<polyline class="g-tren" points="' + pts.join(' ') + '"/>';
+  }
+  // label sumbu X: awal, tengah, akhir
+  [0, Math.floor((s.length - 1) / 2), s.length - 1].filter(function (v, i, a) { return a.indexOf(v) === i; }).forEach(function (i, n, arr) {
+    var anchor = arr.length === 1 ? 'middle' : (n === 0 ? 'start' : (n === arr.length - 1 ? 'end' : 'middle'));
+    g += '<text class="g-label" x="' + X(i) + '" y="' + (H - 10) + '" text-anchor="' + anchor + '">' + tglPendek(s[i].tgl) + '</text>';
+  });
+  g += '<line class="g-kursor" id="kursor" y1="' + T + '" y2="' + (H - B) + '" style="display:none"/>' +
+       '<circle class="g-titik-hover" id="tHover" r="5" style="display:none"/>' +
+       '<circle class="g-titik-akhir" cx="' + lastX + '" cy="' + lastY + '" r="6"/></svg><div class="tip" id="tip" style="display:none"></div>';
+  wrap.innerHTML = g;
+
+  // tooltip saat kursor/jari digeser
+  var svg = wrap.querySelector('svg'), tip = $('#tip'), kursor = $('#kursor'), th = $('#tHover');
+  function geser(e) {
+    var rect = svg.getBoundingClientRect(), cx = (e.touches ? e.touches[0].clientX : e.clientX) - rect.left;
+    var idx = s.length > 1 ? Math.round((cx - L) / (W - L - R) * (s.length - 1)) : 0;
+    idx = Math.max(0, Math.min(s.length - 1, idx));
+    var x = X(idx), y = Y(s[idx].v);
+    kursor.setAttribute('x1', x); kursor.setAttribute('x2', x); kursor.style.display = '';
+    th.setAttribute('cx', x); th.setAttribute('cy', y); th.style.display = '';
+    tip.innerHTML = rp(s[idx].v) + '<small>' + tglPendek(s[idx].tgl) + ' · update ' + s[idx].jam + '</small>';
+    tip.style.left = x + 'px'; tip.style.top = y + 'px'; tip.style.display = '';
+  }
+  function sembunyi() { tip.style.display = kursor.style.display = th.style.display = 'none'; }
+  svg.addEventListener('mousemove', geser); svg.addEventListener('mouseleave', sembunyi);
+  svg.addEventListener('touchmove', geser); svg.addEventListener('touchend', sembunyi);
+
+  $('#stat').innerHTML =
+    '<div><small>Terendah</small><b>' + rp(mn) + '</b></div>' +
+    '<div><small>Tertinggi</small><b>' + rp(mx) + '</b></div>' +
+    '<div><small>Rata-rata</small><b>' + rp(nilai.reduce(function (a, b) { return a + b; }, 0) / nilai.length) + '</b></div>' +
+    '<div><small>Jumlah hari</small><b>' + nilai.length + '</b></div>';
+}
+
+function gambarSemua() { gambarKartu(); gambarPopuler(); gambarGrafik(); gambarTabel(); }
+
+// ===== Status "live" =====
+function perbaruiStatus() {
+  var detik = Math.round((Date.now() - terakhirCek) / 1000);
+  var chip = document.querySelector('.chip.live');
+  chip.classList.toggle('mati', !berhasil);
+  chip.lastChild.textContent = berhasil ? 'Live' : 'Terputus';
+  chip.title = berhasil ? 'Data: ' + diperbarui + ' (dicek ' + detik + ' dtk lalu)' : 'Gagal membaca data.json';
+}
+
+// ===== Ambil data.json (polling realtime) =====
+function muat() {
+  fetch('data.json?t=' + Date.now(), { cache: 'no-store' })
+    .then(function (r) { if (!r.ok) throw new Error(r.status); return r.json(); })
+    .then(function (j) {
+      berhasil = true; terakhirCek = Date.now();
+      if (j.diperbarui !== diperbarui) { diperbarui = j.diperbarui; data = j.data; gambarSemua(); }
+      perbaruiStatus();
+    })
+    .catch(function () { berhasil = false; terakhirCek = Date.now(); perbaruiStatus(); if (!data.length) gambarSemua(); });
+}
+
+// ===== Interaksi =====
+function pilihMata(k) { pilihan = k; $('#pilih').value = k; gambarKartu(); gambarPopuler(); gambarGrafik(); }
+
+document.addEventListener('DOMContentLoaded', function () {
+  var d = new Date();
+  $('#tanggal').textContent = d.getDate() + ' ' + BULAN[d.getMonth()] + ' ' + d.getFullYear();
+  $('#pilih').innerHTML = MATA_UANG.map(function (m) { return '<option value="' + m.kode + '">' + m.kode + ' / IDR</option>'; }).join('');
+  $('#pilih').addEventListener('change', function (e) { pilihMata(e.target.value); });
+  $('#kartu').addEventListener('click', function (e) { var el = e.target.closest('.kartu'); if (el) pilihMata(el.dataset.k); });
+  $('#populer').addEventListener('click', function (e) { var el = e.target.closest('.baris'); if (el) pilihMata(el.dataset.k); });
+  $('#rentang').addEventListener('click', function (e) {
+    if (e.target.tagName !== 'BUTTON') return;
+    rentang = parseInt(e.target.dataset.n, 10);
+    Array.prototype.forEach.call($('#rentang').children, function (b) { b.classList.toggle('aktif', b === e.target); });
+    gambarGrafik();
+  });
+  document.querySelectorAll('.sidebar nav a').forEach(function (a) {
+    a.addEventListener('click', function () {
+      document.querySelectorAll('.sidebar nav a').forEach(function (x) { x.classList.remove('aktif'); });
+      a.classList.add('aktif');
+    });
+  });
+  window.addEventListener('resize', gambarGrafik);
+  muat();
+  setInterval(muat, INTERVAL_MS);
+  setInterval(perbaruiStatus, 1000);
+});
+JS
